@@ -3,16 +3,38 @@ package config
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 )
 
 func TestLoad(t *testing.T) {
 	const dsn = "postgres://localhost/earendil"
+	const from = "Earendil <noreply@example.com>"
+
+	// required holds the minimum env Load accepts.
+	required := map[string]string{
+		"DATABASE_URL": dsn,
+		"SMTP_HOST":    "smtp.example.com",
+		"SMTP_FROM":    from,
+	}
+	// with returns required plus overrides; an override of "" unsets a key.
+	with := func(overrides map[string]string) map[string]string {
+		env := maps.Clone(required)
+		maps.Copy(env, overrides)
+		return env
+	}
+
 	defaults := Config{
 		DatabaseURL: dsn,
 		AdminAddr:   "127.0.0.1:8080",
 		LogLevel:    slog.LevelInfo,
+		SMTP: SMTP{
+			Host: "smtp.example.com",
+			Port: 587,
+			From: from,
+			TLS:  true,
+		},
 	}
 
 	tests := []struct {
@@ -23,42 +45,66 @@ func TestLoad(t *testing.T) {
 	}{
 		{
 			name: "defaults",
-			env:  map[string]string{"DATABASE_URL": dsn},
+			env:  required,
 			want: defaults,
 		},
 		{
 			name: "overrides",
-			env: map[string]string{
-				"DATABASE_URL": dsn,
-				"ADMIN_ADDR":   "127.0.0.1:9090",
-				"LOG_LEVEL":    "debug",
-			},
+			env: with(map[string]string{
+				"ADMIN_ADDR":    "127.0.0.1:9090",
+				"LOG_LEVEL":     "debug",
+				"SMTP_PORT":     "1025",
+				"SMTP_USERNAME": "relay-user",
+				"SMTP_PASSWORD": "relay-pass",
+				"SMTP_TLS":      "false",
+			}),
 			want: Config{
 				DatabaseURL: dsn,
 				AdminAddr:   "127.0.0.1:9090",
 				LogLevel:    slog.LevelDebug,
+				SMTP: SMTP{
+					Host:     "smtp.example.com",
+					Port:     1025,
+					Username: "relay-user",
+					Password: "relay-pass",
+					From:     from,
+					TLS:      false,
+				},
 			},
 		},
 		{
 			name: "empty admin addr falls back to localhost",
-			env:  map[string]string{"DATABASE_URL": dsn, "ADMIN_ADDR": ""},
+			env:  with(map[string]string{"ADMIN_ADDR": ""}),
 			want: defaults,
 		},
 		{
-			name:    "missing database url",
+			name:    "missing required settings",
 			env:     map[string]string{},
-			wantErr: []string{"DATABASE_URL"},
+			wantErr: []string{"DATABASE_URL", "SMTP_HOST", "SMTP_FROM"},
 		},
 		{
 			name:    "reports every error at once",
-			env:     map[string]string{"LOG_LEVEL": "loud"},
-			wantErr: []string{"DATABASE_URL", "LOG_LEVEL"},
+			env:     with(map[string]string{"LOG_LEVEL": "loud", "SMTP_PORT": "99999", "SMTP_TLS": "maybe"}),
+			wantErr: []string{"LOG_LEVEL", "SMTP_PORT", "SMTP_TLS"},
+		},
+		{
+			name:    "username without password",
+			env:     with(map[string]string{"SMTP_USERNAME": "relay-user"}),
+			wantErr: []string{"SMTP_USERNAME and SMTP_PASSWORD"},
+		},
+		{
+			name:    "invalid from address",
+			env:     with(map[string]string{"SMTP_FROM": "not an address"}),
+			wantErr: []string{"SMTP_FROM"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, k := range []string{"DATABASE_URL", "ADMIN_ADDR", "LOG_LEVEL"} {
+			for _, k := range []string{
+				"DATABASE_URL", "ADMIN_ADDR", "LOG_LEVEL",
+				"SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS",
+			} {
 				t.Setenv(k, "")
 			}
 			for k, v := range tt.env {
@@ -92,10 +138,11 @@ func TestLoad(t *testing.T) {
 func TestConfigLogValueRedactsPassword(t *testing.T) {
 	tests := []struct {
 		name string
-		dsn  string
+		cfg  Config
 	}{
-		{"url form", "postgres://earendil:hunter2@localhost:5432/earendil"},
-		{"key value form", "host=localhost user=earendil password=hunter2"},
+		{"database url form", Config{DatabaseURL: "postgres://earendil:hunter2@localhost:5432/earendil"}},
+		{"database key value form", Config{DatabaseURL: "host=localhost user=earendil password=hunter2"}},
+		{"smtp password", Config{SMTP: SMTP{Username: "relay-user", Password: "hunter2"}}},
 	}
 
 	for _, tt := range tests {
@@ -103,7 +150,7 @@ func TestConfigLogValueRedactsPassword(t *testing.T) {
 			var buf bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&buf, nil))
 
-			logger.Info("test", "config", Config{DatabaseURL: tt.dsn})
+			logger.Info("test", "config", tt.cfg)
 
 			if strings.Contains(buf.String(), "hunter2") {
 				t.Errorf("password leaked into log output: %s", buf.String())
