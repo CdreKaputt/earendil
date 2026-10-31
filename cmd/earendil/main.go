@@ -10,11 +10,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/CdreKaputt/earendil/internal/config"
 	"github.com/CdreKaputt/earendil/internal/consumer"
 	"github.com/CdreKaputt/earendil/internal/devqueue"
 	"github.com/CdreKaputt/earendil/internal/ingest"
+	"github.com/CdreKaputt/earendil/internal/notify"
 )
 
 func main() {
@@ -57,11 +59,15 @@ func run(ctx context.Context) error {
 	queue.Push(devqueue.SampleBody("dev-site"))
 
 	cons := consumer.New(queue, ingest.New(pool, logger), logger)
+	notifier := notify.New(pool, notify.LogSender{Logger: logger}, logger)
 
 	logger.Info("earendil starting", "config", cfg)
 
-	if err := cons.Run(ctx); err != nil {
-		return fmt.Errorf("running consumer: %w", err)
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return cons.Run(ctx) })
+	g.Go(func() error { return notifier.Run(ctx) })
+	if err := g.Wait(); err != nil {
+		return err
 	}
 
 	logger.Info("shutting down")
