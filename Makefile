@@ -1,6 +1,13 @@
 DATABASE_URL ?= postgres://earendil:earendil@localhost:5432/earendil?sslmode=disable
 export DATABASE_URL
 
+SMTP_HOST 	?= localhost
+SMTP_PORT 	?= 1025
+SMTP_FROM 	?= Earendil <noreply@example.com>
+SMTP_TLS 	?= false
+MAILPIT_URL ?= http://localhost:8025
+export SMTP_HOST SMTP_PORT SMTP_FROM SMTP_TLS MAILPIT_URL
+
 export GOOSE_DRIVER 	   := postgres
 export GOOSE_DBSTRING 	   := $(DATABASE_URL)
 export GOOSE_MIGRATION_DIR := migrations
