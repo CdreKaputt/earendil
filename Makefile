@@ -12,7 +12,7 @@ export GOOSE_DRIVER 	   := postgres
 export GOOSE_DBSTRING 	   := $(DATABASE_URL)
 export GOOSE_MIGRATION_DIR := migrations
 
-.PHONY: db-up db-down db-reset db-psql migrate-up migrate-down migrate-status migrate-new sqlc sqlc-check seed test vet run
+.PHONY: db-up db-down db-reset db-psql migrate-up migrate-down migrate-status migrate-new sqlc sqlc-check seed test vet vuln run
 
 db-up:
 	docker compose up -d --wait
@@ -54,6 +54,9 @@ test:
 
 vet:
 	go vet ./...
+
+vuln:
+	go tool govulncheck ./...
 
 run:
 	go run ./cmd/earendil
