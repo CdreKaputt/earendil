@@ -1,6 +1,6 @@
 module github.com/CdreKaputt/earendil
 
-go 1.27.2
+go 1.27.4
 
 tool (
 	github.com/pressly/goose/v3/cmd/goose
@@ -9,8 +9,8 @@ tool (
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0
-	golang.org/x/sync v0.22.0
 	github.com/wneessen/go-mail v0.8.1
+	golang.org/x/sync v0.22.0
 )
 
 require (
