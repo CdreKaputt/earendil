@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -52,7 +53,7 @@ func (s *SMTPSender) Send(ctx context.Context, e Email) error {
 		return fmt.Errorf("setting from address: %w", err)
 	}
 	if err := msg.To(e.To); err != nil {
-		return fmt.Errorf("setting to address: %w", err)
+		return fmt.Errorf("%w: setting to address: %w", ErrPermanent, err)
 	}
 	if e.ReplyTo != "" {
 		if err := msg.ReplyTo(e.ReplyTo); err != nil {
@@ -63,7 +64,23 @@ func (s *SMTPSender) Send(ctx context.Context, e Email) error {
 	msg.SetBodyString(mail.TypeTextPlain, e.Body)
 
 	if err := s.client.DialAndSendWithContext(ctx, msg); err != nil {
+		if rejectedRecipient(err) {
+			return fmt.Errorf("%w: sending via SMTP: %w", ErrPermanent, err)
+		}
 		return fmt.Errorf("sending via SMTP: %w", err)
 	}
 	return nil
+}
+
+// rejectedRecipient reports whether err is the server refusing the
+// recipient with a 5xx reply, which no retry will fix. Anything else,
+// including network errors and 4xx replies, is worth retrying.
+// SendError.IsTemp is no help here: it is false for network errors too.
+func rejectedRecipient(err error) bool {
+	var sendErr *mail.SendError
+	if !errors.As(err, &sendErr) || sendErr.Reason != mail.ErrSMTPRcptTo {
+		return false
+	}
+	code := sendErr.ErrorCode()
+	return code >= 500 && code <= 599
 }

@@ -1,11 +1,15 @@
 package notify
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -84,5 +88,117 @@ func TestSMTPSenderDeliversToMailpit(t *testing.T) {
 	}
 	if len(got.ReplyTo) != 1 || got.ReplyTo[0].Address != "ada@example.org" {
 		t.Errorf("ReplyTo = %+v, want ada@example.org", got.ReplyTo)
+	}
+}
+
+// fakeSMTPServer accepts SMTP connections on a free local port, answers
+// RCPT TO with rcptReply and every other command with success, and
+// returns the port.
+func fakeSMTPServer(t *testing.T, rcptReply string) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return // listener closed
+			}
+			go serveSMTP(conn, rcptReply)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func serveSMTP(conn net.Conn, rcptReply string) {
+	defer conn.Close()
+	reply := func(s string) { fmt.Fprintf(conn, "%s\r\n", s) }
+	r := bufio.NewReader(conn)
+
+	reply("220 fake ESMTP")
+	inData := false
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if inData {
+			if line == ".\r\n" {
+				inData = false
+				reply("250 OK")
+			}
+			continue
+		}
+		cmd := strings.ToUpper(strings.TrimSpace(line))
+		switch {
+		case strings.HasPrefix(cmd, "EHLO"):
+			reply("250 fake")
+		case strings.HasPrefix(cmd, "RCPT"):
+			reply(rcptReply)
+		case cmd == "DATA":
+			inData = true
+			reply("354 go ahead")
+		case cmd == "QUIT":
+			reply("221 bye")
+			return
+		default:
+			reply("250 OK")
+		}
+	}
+}
+
+// closedPort returns a local port with nothing listening on it.
+func closedPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	return port
+}
+
+func TestSMTPSenderPermanentErrors(t *testing.T) {
+	tests := []struct {
+		name          string
+		rcptReply     string // empty means no server is listening
+		to            string
+		wantErr       bool
+		wantPermanent bool
+	}{
+		{"accepted", "250 OK", "owner@example.com", false, false},
+		{"recipient rejected", "550 5.1.1 no such user", "owner@example.com", true, true},
+		{"recipient deferred", "450 4.2.1 mailbox busy", "owner@example.com", true, false},
+		{"server unreachable", "", "owner@example.com", true, false},
+		{"invalid address", "250 OK", "not an address", true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := closedPort(t)
+			if tt.rcptReply != "" {
+				port = fakeSMTPServer(t, tt.rcptReply)
+			}
+			sender, err := NewSMTPSender(config.SMTP{
+				Host: "127.0.0.1",
+				Port: port,
+				From: "Earendil <noreply@example.com>",
+			})
+			if err != nil {
+				t.Fatalf("NewSMTPSender() error = %v", err)
+			}
+
+			err = sender.Send(t.Context(), Email{To: tt.to, Subject: "test", Body: "hi\n"})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Send() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got := errors.Is(err, ErrPermanent); got != tt.wantPermanent {
+				t.Errorf("errors.Is(err, ErrPermanent) = %v, want %v (err = %v)", got, tt.wantPermanent, err)
+			}
+		})
 	}
 }
