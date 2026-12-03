@@ -78,6 +78,25 @@ func (q *Queries) ListDueNotifications(ctx context.Context, limit int32) ([]List
 	return items, nil
 }
 
+const markNotificationFailed = `-- name: MarkNotificationFailed :exec
+UPDATE notifications
+SET status = 'failed',
+    attempts = attempts + 1,
+    last_error = $1::text,
+    updated_at = now()
+WHERE id = $2
+`
+
+type MarkNotificationFailedParams struct {
+	LastError string
+	ID        int64
+}
+
+func (q *Queries) MarkNotificationFailed(ctx context.Context, arg MarkNotificationFailedParams) error {
+	_, err := q.db.Exec(ctx, markNotificationFailed, arg.LastError, arg.ID)
+	return err
+}
+
 const markNotificationSent = `-- name: MarkNotificationSent :exec
 UPDATE notifications
 SET status = 'sent', sent_at = now(), updated_at = now()
@@ -86,5 +105,25 @@ WHERE id = $1
 
 func (q *Queries) MarkNotificationSent(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markNotificationSent, id)
+	return err
+}
+
+const scheduleNotificationRetry = `-- name: ScheduleNotificationRetry :exec
+UPDATE notifications
+SET attempts = attempts + 1,
+    last_error = $1::text,
+    next_attempt_at = now() + make_interval(secs => $2::float8),
+    updated_at = now()
+WHERE id = $3
+`
+
+type ScheduleNotificationRetryParams struct {
+	LastError         string
+	RetryAfterSeconds float64
+	ID                int64
+}
+
+func (q *Queries) ScheduleNotificationRetry(ctx context.Context, arg ScheduleNotificationRetryParams) error {
+	_, err := q.db.Exec(ctx, scheduleNotificationRetry, arg.LastError, arg.RetryAfterSeconds, arg.ID)
 	return err
 }

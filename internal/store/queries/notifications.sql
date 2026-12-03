@@ -18,3 +18,19 @@ LIMIT $1;
 UPDATE notifications
 SET status = 'sent', sent_at = now(), updated_at = now()
 WHERE id = $1;
+
+-- name: ScheduleNotificationRetry :exec
+UPDATE notifications
+SET attempts = attempts + 1,
+    last_error = @last_error::text,
+    next_attempt_at = now() + make_interval(secs => @retry_after_seconds::float8),
+    updated_at = now()
+WHERE id = @id;
+
+-- name: MarkNotificationFailed :exec
+UPDATE notifications
+SET status = 'failed',
+    attempts = attempts + 1,
+    last_error = @last_error::text,
+    updated_at = now()
+WHERE id = @id;
