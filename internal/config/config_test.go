@@ -33,7 +33,7 @@ func TestLoad(t *testing.T) {
 			Host: "smtp.example.com",
 			Port: 587,
 			From: from,
-			TLS:  true,
+			TLS:  TLSStartTLS,
 		},
 	}
 
@@ -56,7 +56,7 @@ func TestLoad(t *testing.T) {
 				"SMTP_PORT":     "1025",
 				"SMTP_USERNAME": "relay-user",
 				"SMTP_PASSWORD": "relay-pass",
-				"SMTP_TLS":      "false",
+				"SMTP_TLS":      "none",
 			}),
 			want: Config{
 				DatabaseURL: dsn,
@@ -68,7 +68,22 @@ func TestLoad(t *testing.T) {
 					Username: "relay-user",
 					Password: "relay-pass",
 					From:     from,
-					TLS:      false,
+					TLS:      TLSNone,
+				},
+			},
+		},
+		{
+			name: "implicit tls defaults to port 465",
+			env:  with(map[string]string{"SMTP_TLS": "implicit"}),
+			want: Config{
+				DatabaseURL: dsn,
+				AdminAddr:   "127.0.0.1:8080",
+				LogLevel:    slog.LevelInfo,
+				SMTP: SMTP{
+					Host: "smtp.example.com",
+					Port: 465,
+					From: from,
+					TLS:  TLSImplicit,
 				},
 			},
 		},
@@ -86,6 +101,11 @@ func TestLoad(t *testing.T) {
 			name:    "reports every error at once",
 			env:     with(map[string]string{"LOG_LEVEL": "loud", "SMTP_PORT": "99999", "SMTP_TLS": "maybe"}),
 			wantErr: []string{"LOG_LEVEL", "SMTP_PORT", "SMTP_TLS"},
+		},
+		{
+			name:    "old boolean tls setting",
+			env:     with(map[string]string{"SMTP_TLS": "true"}),
+			wantErr: []string{"SMTP_TLS"},
 		},
 		{
 			name:    "username without password",

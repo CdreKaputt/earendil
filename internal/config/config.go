@@ -24,8 +24,17 @@ type SMTP struct {
 	Username string // empty means no auth
 	Password string
 	From     string
-	TLS      bool // require STARTTLS; disable only for local Mailpit
+	TLS      TLSMode
 }
+
+// TLSMode is how the connection to the SMTP server is encrypted.
+type TLSMode string
+
+const (
+	TLSStartTLS TLSMode = "starttls" // upgrade a plain connection, usually on port 587
+	TLSImplicit TLSMode = "implicit" // TLS from the first byte, usually on port 465
+	TLSNone     TLSMode = "none"     // no encryption; only for local Mailpit
+)
 
 // Load reads Config from environment variables. It reports every
 // problem at once rather than stopping at the first.
@@ -34,8 +43,7 @@ func Load() (Config, error) {
 		AdminAddr: "127.0.0.1:8080",
 		LogLevel:  slog.LevelInfo,
 		SMTP: SMTP{
-			Port: 587,
-			TLS:  true,
+			TLS: TLSStartTLS,
 		},
 	}
 	var errs []error
@@ -62,6 +70,20 @@ func Load() (Config, error) {
 		errs = append(errs, errors.New("SMTP_HOST is required"))
 	}
 
+	if v := os.Getenv("SMTP_TLS"); v != "" {
+		switch mode := TLSMode(v); mode {
+		case TLSStartTLS, TLSImplicit, TLSNone:
+			cfg.SMTP.TLS = mode
+		default:
+			errs = append(errs, fmt.Errorf("SMTP_TLS: %q is not starttls, implicit or none", v))
+		}
+	}
+
+	// the default port follows the TLS mode
+	cfg.SMTP.Port = 587
+	if cfg.SMTP.TLS == TLSImplicit {
+		cfg.SMTP.Port = 465
+	}
 	if v := os.Getenv("SMTP_PORT"); v != "" {
 		port, err := strconv.Atoi(v)
 		if err != nil || port < 1 || port > 65535 {
@@ -85,15 +107,6 @@ func Load() (Config, error) {
 		cfg.SMTP.From = v
 	}
 
-	if v := os.Getenv("SMTP_TLS"); v != "" {
-		tls, err := strconv.ParseBool(v)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("SMTP_TLS: %q is not true or false", v))
-		} else {
-			cfg.SMTP.TLS = tls
-		}
-	}
-
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
 	}
@@ -115,7 +128,7 @@ func (c Config) LogValue() slog.Value {
 			slog.String("host", c.SMTP.Host),
 			slog.Int("port", c.SMTP.Port),
 			slog.String("from", c.SMTP.From),
-			slog.Bool("tls", c.SMTP.TLS),
+			slog.String("tls", string(c.SMTP.TLS)),
 			slog.Bool("auth", c.SMTP.Username != ""),
 		),
 	)

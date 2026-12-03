@@ -22,14 +22,19 @@ var _ Sender = (*SMTPSender)(nil)
 // NewSMTPSender returns a Sender for the server described by cfg.
 // It does not connect; each send dials the server.
 func NewSMTPSender(cfg config.SMTP) (*SMTPSender, error) {
-	policy := mail.TLSMandatory
-	if !cfg.TLS {
-		policy = mail.NoTLS
-	}
 	opts := []mail.Option{
 		mail.WithPort(cfg.Port),
-		mail.WithTLSPolicy(policy),
 		mail.WithTimeout(15 * time.Second),
+	}
+	switch cfg.TLS {
+	case config.TLSStartTLS:
+		opts = append(opts, mail.WithTLSPolicy(mail.TLSMandatory))
+	case config.TLSImplicit:
+		opts = append(opts, mail.WithSSL())
+	case config.TLSNone:
+		opts = append(opts, mail.WithTLSPolicy(mail.NoTLS))
+	default:
+		return nil, fmt.Errorf("unknown SMTP TLS mode %q", cfg.TLS)
 	}
 	if cfg.Username != "" {
 		opts = append(opts,

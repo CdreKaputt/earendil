@@ -4,7 +4,7 @@ export DATABASE_URL
 SMTP_HOST 	?= localhost
 SMTP_PORT 	?= 1025
 SMTP_FROM 	?= Earendil <noreply@example.com>
-SMTP_TLS 	?= false
+SMTP_TLS 	?= none
 MAILPIT_URL ?= http://localhost:8025
 export SMTP_HOST SMTP_PORT SMTP_FROM SMTP_TLS MAILPIT_URL
 

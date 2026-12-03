@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,7 +63,7 @@ func TestSMTPSenderDeliversToMailpit(t *testing.T) {
 		Host: "localhost",
 		Port: 1025,
 		From: "Earendil <noreply@example.com>",
-		TLS:  false,
+		TLS:  config.TLSNone,
 	})
 	if err != nil {
 		t.Fatalf("NewSMTPSender() error = %v", err)
@@ -187,6 +188,7 @@ func TestSMTPSenderPermanentErrors(t *testing.T) {
 				Host: "127.0.0.1",
 				Port: port,
 				From: "Earendil <noreply@example.com>",
+				TLS:  config.TLSNone,
 			})
 			if err != nil {
 				t.Fatalf("NewSMTPSender() error = %v", err)
@@ -200,5 +202,62 @@ func TestSMTPSenderPermanentErrors(t *testing.T) {
 				t.Errorf("errors.Is(err, ErrPermanent) = %v, want %v (err = %v)", got, tt.wantPermanent, err)
 			}
 		})
+	}
+}
+
+// TestSMTPSenderImplicitTLS checks that implicit mode opens with a TLS
+// handshake instead of waiting for the server's plain-text greeting.
+func TestSMTPSenderImplicitTLS(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	firstByte := make(chan byte, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		b := make([]byte, 1)
+		if _, err := conn.Read(b); err == nil {
+			firstByte <- b[0]
+		}
+	}()
+
+	sender, err := NewSMTPSender(config.SMTP{
+		Host: "127.0.0.1",
+		Port: ln.Addr().(*net.TCPAddr).Port,
+		From: "Earendil <noreply@example.com>",
+		TLS:  config.TLSImplicit,
+	})
+	if err != nil {
+		t.Fatalf("NewSMTPSender() error = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	// the fake server cannot finish a handshake, so Send fails; only the
+	// first byte matters
+	_ = sender.Send(ctx, Email{To: "owner@example.com", Subject: "test", Body: "hi\n"})
+
+	select {
+	case b := <-firstByte:
+		const tlsHandshake = 0x16
+		if b != tlsHandshake {
+			t.Errorf("first byte = %#x, want TLS handshake %#x", b, tlsHandshake)
+		}
+	default:
+		t.Fatal("client sent nothing; want a TLS handshake")
+	}
+}
+
+func TestNewSMTPSenderRejectsUnknownTLSMode(t *testing.T) {
+	_, err := NewSMTPSender(config.SMTP{Host: "localhost", Port: 25, From: "noreply@example.com"})
+	if err == nil {
+		t.Fatal("NewSMTPSender() error = nil, want error for empty TLS mode")
 	}
 }
