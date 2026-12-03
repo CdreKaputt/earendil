@@ -91,15 +91,3 @@ func (n *Notifier) processBatch(ctx context.Context) error {
 	}
 	return nil
 }
-
-// LogSender is a stand-in Sender that only logs. It is replaced by real
-// SMTP delivery in the next increment.
-type LogSender struct {
-	Logger *slog.Logger
-}
-
-// Send logs e instead of delivering it
-func (s LogSender) Send(ctx context.Context, e Email) error {
-	s.Logger.Info("email not sent (LogSender)", "to", e.To, "reply_to", e.ReplyTo, "subject", e.Subject)
-	return nil
-}

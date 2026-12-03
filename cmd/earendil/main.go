@@ -58,8 +58,13 @@ func run(ctx context.Context) error {
 	queue := devqueue.New()
 	queue.Push(devqueue.SampleBody("dev-site"))
 
+	sender, err := notify.NewSMTPSender(cfg.SMTP)
+	if err != nil {
+		return fmt.Errorf("creating SMTP sender: %w", err)
+	}
+
 	cons := consumer.New(queue, ingest.New(pool, logger), logger)
-	notifier := notify.New(pool, notify.LogSender{Logger: logger}, logger)
+	notifier := notify.New(pool, sender, logger)
 
 	logger.Info("earendil starting", "config", cfg)
 
