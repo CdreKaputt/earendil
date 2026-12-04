@@ -35,6 +35,7 @@ func TestLoad(t *testing.T) {
 			From: from,
 			TLS:  TLSStartTLS,
 		},
+		Queue: Queue{Kind: QueueDev},
 	}
 
 	tests := []struct {
@@ -70,6 +71,7 @@ func TestLoad(t *testing.T) {
 					From:     from,
 					TLS:      TLSNone,
 				},
+				Queue: Queue{Kind: QueueDev},
 			},
 		},
 		{
@@ -85,7 +87,27 @@ func TestLoad(t *testing.T) {
 					From: from,
 					TLS:  TLSImplicit,
 				},
+				Queue: Queue{Kind: QueueDev},
 			},
+		},
+		{
+			name: "cloudflare queue",
+			env: with(map[string]string{
+				"QUEUE":         "cloudflare",
+				"CF_ACCOUNT_ID": "acct123",
+				"CF_QUEUE_ID":   "queue456",
+				"CF_API_TOKEN":  "cf-token",
+			}),
+			want: func() Config {
+				c := defaults
+				c.Queue = Queue{Kind: QueueCloudflare, AccountID: "acct123", QueueID: "queue456", Token: "cf-token"}
+				return c
+			}(),
+		},
+		{
+			name: "cloudflare settings ignored for dev queue",
+			env:  with(map[string]string{"CF_ACCOUNT_ID": "acct123", "CF_API_TOKEN": "cf-token"}),
+			want: defaults,
 		},
 		{
 			name: "empty admin addr falls back to localhost",
@@ -108,6 +130,16 @@ func TestLoad(t *testing.T) {
 			wantErr: []string{"SMTP_TLS"},
 		},
 		{
+			name:    "cloudflare queue missing settings",
+			env:     with(map[string]string{"QUEUE": "cloudflare"}),
+			wantErr: []string{"CF_ACCOUNT_ID", "CF_QUEUE_ID", "CF_API_TOKEN"},
+		},
+		{
+			name:    "unknown queue",
+			env:     with(map[string]string{"QUEUE": "sqs"}),
+			wantErr: []string{"QUEUE"},
+		},
+		{
 			name:    "username without password",
 			env:     with(map[string]string{"SMTP_USERNAME": "relay-user"}),
 			wantErr: []string{"SMTP_USERNAME and SMTP_PASSWORD"},
@@ -124,6 +156,7 @@ func TestLoad(t *testing.T) {
 			for _, k := range []string{
 				"DATABASE_URL", "ADMIN_ADDR", "LOG_LEVEL",
 				"SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS",
+				"QUEUE", "CF_ACCOUNT_ID", "CF_QUEUE_ID", "CF_API_TOKEN",
 			} {
 				t.Setenv(k, "")
 			}
@@ -163,6 +196,7 @@ func TestConfigLogValueRedactsPassword(t *testing.T) {
 		{"database url form", Config{DatabaseURL: "postgres://earendil:hunter2@localhost:5432/earendil"}},
 		{"database key value form", Config{DatabaseURL: "host=localhost user=earendil password=hunter2"}},
 		{"smtp password", Config{SMTP: SMTP{Username: "relay-user", Password: "hunter2"}}},
+		{"queue api token", Config{Queue: Queue{Kind: QueueCloudflare, AccountID: "acct123", QueueID: "queue456", Token: "hunter2"}}},
 	}
 
 	for _, tt := range tests {

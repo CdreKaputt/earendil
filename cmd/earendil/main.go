@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/CdreKaputt/earendil/internal/cfqueue"
 	"github.com/CdreKaputt/earendil/internal/config"
 	"github.com/CdreKaputt/earendil/internal/consumer"
 	"github.com/CdreKaputt/earendil/internal/devqueue"
@@ -54,16 +55,12 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("connecting to database: %w", err)
 	}
 
-	// queue for testing only; replace with Cloudflare queue later
-	queue := devqueue.New()
-	queue.Push(devqueue.SampleBody("dev-site"))
-
 	sender, err := notify.NewSMTPSender(cfg.SMTP)
 	if err != nil {
 		return fmt.Errorf("creating SMTP sender: %w", err)
 	}
 
-	cons := consumer.New(queue, ingest.New(pool, logger), logger)
+	cons := consumer.New(newQueue(cfg.Queue), ingest.New(pool, logger), logger)
 	notifier := notify.New(pool, sender, logger)
 
 	logger.Info("earendil starting", "config", cfg)
@@ -77,4 +74,15 @@ func run(ctx context.Context) error {
 
 	logger.Info("shutting down")
 	return nil
+}
+
+// newQueue returns the queue cfg selects. The dev queue starts with one
+// sample submission for the seeded dev-site.
+func newQueue(cfg config.Queue) consumer.Queue {
+	if cfg.Kind == config.QueueCloudflare {
+		return cfqueue.New(cfg.AccountID, cfg.QueueID, cfg.Token)
+	}
+	queue := devqueue.New()
+	queue.Push(devqueue.SampleBody("dev-site"))
+	return queue
 }

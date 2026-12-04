@@ -16,6 +16,7 @@ type Config struct {
 	AdminAddr   string
 	LogLevel    slog.Level
 	SMTP        SMTP
+	Queue       Queue
 }
 
 type SMTP struct {
@@ -26,6 +27,22 @@ type SMTP struct {
 	From     string
 	TLS      TLSMode
 }
+
+// Queue says where submissions are read from.
+type Queue struct {
+	Kind      QueueKind
+	AccountID string // the rest are only used by QueueCloudflare
+	QueueID   string
+	Token     string
+}
+
+// QueueKind is which queue implementation to use.
+type QueueKind string
+
+const (
+	QueueDev        QueueKind = "dev"        // in-memory queue seeded with a sample message
+	QueueCloudflare QueueKind = "cloudflare" // a Cloudflare Queue, read over its HTTP pull API
+)
 
 // TLSMode is how the connection to the SMTP server is encrypted.
 type TLSMode string
@@ -44,6 +61,9 @@ func Load() (Config, error) {
 		LogLevel:  slog.LevelInfo,
 		SMTP: SMTP{
 			TLS: TLSStartTLS,
+		},
+		Queue: Queue{
+			Kind: QueueDev,
 		},
 	}
 	var errs []error
@@ -107,6 +127,29 @@ func Load() (Config, error) {
 		cfg.SMTP.From = v
 	}
 
+	if v := os.Getenv("QUEUE"); v != "" {
+		switch kind := QueueKind(v); kind {
+		case QueueDev, QueueCloudflare:
+			cfg.Queue.Kind = kind
+		default:
+			errs = append(errs, fmt.Errorf("QUEUE: %q is not dev or cloudflare", v))
+		}
+	}
+	if cfg.Queue.Kind == QueueCloudflare {
+		cfg.Queue.AccountID = os.Getenv("CF_ACCOUNT_ID")
+		cfg.Queue.QueueID = os.Getenv("CF_QUEUE_ID")
+		cfg.Queue.Token = os.Getenv("CF_API_TOKEN")
+		for _, setting := range []struct{ name, value string }{
+			{"CF_ACCOUNT_ID", cfg.Queue.AccountID},
+			{"CF_QUEUE_ID", cfg.Queue.QueueID},
+			{"CF_API_TOKEN", cfg.Queue.Token},
+		} {
+			if setting.value == "" {
+				errs = append(errs, fmt.Errorf("%s is required when QUEUE is cloudflare", setting.name))
+			}
+		}
+	}
+
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
 	}
@@ -118,7 +161,7 @@ func Load() (Config, error) {
 var _ slog.LogValuer = Config{}
 
 // LogValue implements slog.LogValuer, so logging a Config never
-// leaks the database or SMTP password.
+// leaks the database or SMTP password or the queue's API token.
 func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("database_url", redactURL(c.DatabaseURL)),
@@ -130,6 +173,12 @@ func (c Config) LogValue() slog.Value {
 			slog.String("from", c.SMTP.From),
 			slog.String("tls", string(c.SMTP.TLS)),
 			slog.Bool("auth", c.SMTP.Username != ""),
+		),
+		slog.Group("queue",
+			slog.String("kind", string(c.Queue.Kind)),
+			slog.String("account_id", c.Queue.AccountID),
+			slog.String("queue_id", c.Queue.QueueID),
+			slog.Bool("token", c.Queue.Token != ""),
 		),
 	)
 }
