@@ -12,7 +12,7 @@ export GOOSE_DRIVER 	   := postgres
 export GOOSE_DBSTRING 	   := $(DATABASE_URL)
 export GOOSE_MIGRATION_DIR := migrations
 
-.PHONY: db-up db-down db-reset db-psql migrate-up migrate-down migrate-status migrate-new sqlc sqlc-check seed test vet vuln run run-cloudflare
+.PHONY: db-up db-down db-reset db-psql migrate-up migrate-down migrate-status migrate-new sqlc sqlc-check seed test vet vuln run run-cloudflare publish
 
 db-up:
 	docker compose up -d --wait
@@ -66,3 +66,10 @@ run:
 run-cloudflare:
 	@test -f .env || (echo "missing .env: copy .env.example to .env and fill it in" && exit 1)
 	unset SMTP_HOST SMTP_PORT SMTP_FROM SMTP_TLS && set -a && . ./.env && set +a && go run ./cmd/earendil
+
+# put one sample submission on the Cloudflare queue in .env, for site
+# dev-site unless given: make publish site=other-site
+site ?= dev-site
+publish:
+	@test -f .env || (echo "missing .env: copy .env.example to .env and fill it in" && exit 1)
+	set -a && . ./.env && set +a && go run ./cmd/publish -site $(site)

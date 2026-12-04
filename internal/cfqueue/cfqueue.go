@@ -20,10 +20,10 @@ import (
 
 const apiBase = "https://api.cloudflare.com/client/v4"
 
-// Client pulls and acks messages on one Cloudflare queue
+// Client pulls, acks and pushes messages on one Cloudflare queue
 type Client struct {
 	http    *http.Client
-	baseURL string // the queue's .../messages endpoint
+	baseURL string // the queue's .../queues/{id} endpoint
 	token   string
 }
 
@@ -39,7 +39,7 @@ func New(accountID, queueID, token string) *Client {
 func newClient(base, accountID, queueID, token string) *Client {
 	return &Client{
 		http: &http.Client{Timeout: 30 * time.Second},
-		baseURL: fmt.Sprintf("%s/accounts/%s/queues/%s/messages",
+		baseURL: fmt.Sprintf("%s/accounts/%s/queues/%s",
 			base, url.PathEscape(accountID), url.PathEscape(queueID)),
 		token: token,
 	}
@@ -73,7 +73,7 @@ func (c *Client) Pull(ctx context.Context, batchSize int, visibility time.Durati
 		VisibilityTimeoutMs: visibility.Milliseconds(),
 	}
 	var resp pullResponse
-	if err := c.post(ctx, "/pull", req, &resp); err != nil {
+	if err := c.post(ctx, "/messages/pull", req, &resp); err != nil {
 		return nil, err
 	}
 
@@ -120,7 +120,7 @@ func (c *Client) Ack(ctx context.Context, acks, retries []string) error {
 	}
 	req := ackRequest{Acks: leaseRefs(acks), Retries: leaseRefs(retries)}
 	var resp struct{}
-	return c.post(ctx, "/ack", req, &resp)
+	return c.post(ctx, "/messages/ack", req, &resp)
 }
 
 // leaseRefs wraps lease IDs for an ack request. It never returns nil, so
@@ -131,6 +131,22 @@ func leaseRefs(ids []string) []leaseRef {
 		refs = append(refs, leaseRef{LeaseID: id})
 	}
 	return refs
+}
+
+type pushRequest struct {
+	Body        json.RawMessage `json:"body"`
+	ContentType string          `json:"content_type"`
+}
+
+// Push adds one message with a JSON body to the queue. Earendil only
+// consumes from the queue; Push is for sending test messages.
+func (c *Client) Push(ctx context.Context, body []byte) error {
+	if !json.Valid(body) {
+		return errors.New("message body is not valid JSON")
+	}
+	req := pushRequest{Body: body, ContentType: "json"}
+	var resp struct{}
+	return c.post(ctx, "/messages", req, &resp)
 }
 
 // ErrUnauthorized means Cloudflare refused the API token: it is invalid,

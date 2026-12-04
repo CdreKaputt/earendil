@@ -181,6 +181,43 @@ func TestAckNothingSendsNoRequest(t *testing.T) {
 // but not which codes it sends for these cases, so the codes and messages
 // below are placeholders. The client only relies on the status and the
 // envelope.
+func TestPushSendsJSONBody(t *testing.T) {
+	var gotPath, gotBody string
+	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{}}`)
+	})
+
+	if err := c.Push(t.Context(), []byte(`{"siteId":"dev-site"}`)); err != nil {
+		t.Fatalf("Push() error = %v", err)
+	}
+
+	if want := "/accounts/acct123/queues/queue456/messages"; gotPath != want {
+		t.Errorf("path = %s, want %s", gotPath, want)
+	}
+	// the body is sent as JSON, not as an escaped string
+	want := `{"body":{"siteId":"dev-site"},"content_type":"json"}`
+	if strings.TrimSpace(gotBody) != want {
+		t.Errorf("body = %s, want %s", gotBody, want)
+	}
+}
+
+func TestPushRejectsInvalidJSON(t *testing.T) {
+	called := false
+	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	})
+
+	if err := c.Push(t.Context(), []byte(`not json`)); err == nil {
+		t.Error("Push() error = nil, want error for invalid JSON")
+	}
+	if called {
+		t.Error("Push() with invalid JSON called the API")
+	}
+}
+
 func TestAPIErrors(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -225,7 +262,7 @@ func TestAPIErrors(t *testing.T) {
 			name:      "malformed json",
 			status:    http.StatusOK,
 			body:      `{"success":true,`,
-			wantInErr: []string{"decoding /pull response"},
+			wantInErr: []string{"decoding /messages/pull response"},
 		},
 	}
 	for _, tt := range tests {
