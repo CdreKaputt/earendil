@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,6 +114,65 @@ func TestPullEmptyQueue(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("Pull() = %+v, want no messages", got)
+	}
+}
+
+func TestAckSendsLeaseIDs(t *testing.T) {
+	var gotPath, gotBody string
+	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"ackCount":2,"retryCount":0,"warnings":{}}}`)
+	})
+
+	if err := c.Ack(t.Context(), []string{"lease-1", "lease-2"}, nil); err != nil {
+		t.Fatalf("Ack() error = %v", err)
+	}
+
+	if want := "/accounts/acct123/queues/queue456/messages/ack"; gotPath != want {
+		t.Errorf("path = %s, want %s", gotPath, want)
+	}
+	// an empty retries list must be sent as [], not null
+	want := `{"acks":[{"lease_id":"lease-1"},{"lease_id":"lease-2"}],"retries":[]}`
+	if strings.TrimSpace(gotBody) != want {
+		t.Errorf("body = %s, want %s", gotBody, want)
+	}
+}
+
+func TestAckSendsRetries(t *testing.T) {
+	var got ackRequest
+	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decoding request body: %v", err)
+		}
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"ackCount":1,"retryCount":1,"warnings":{}}}`)
+	})
+
+	if err := c.Ack(t.Context(), []string{"lease-1"}, []string{"lease-2"}); err != nil {
+		t.Fatalf("Ack() error = %v", err)
+	}
+
+	want := ackRequest{
+		Acks:    []leaseRef{{LeaseID: "lease-1"}},
+		Retries: []leaseRef{{LeaseID: "lease-2"}},
+	}
+	if !slices.Equal(got.Acks, want.Acks) || !slices.Equal(got.Retries, want.Retries) {
+		t.Errorf("request = %+v, want %+v", got, want)
+	}
+}
+
+func TestAckNothingSendsNoRequest(t *testing.T) {
+	called := false
+	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	})
+
+	if err := c.Ack(t.Context(), nil, nil); err != nil {
+		t.Fatalf("Ack() error = %v", err)
+	}
+	if called {
+		t.Error("Ack() with no lease IDs called the API")
 	}
 }
 

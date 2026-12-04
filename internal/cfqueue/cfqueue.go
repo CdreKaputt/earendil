@@ -17,12 +17,14 @@ import (
 
 const apiBase = "https://api.cloudflare.com/client/v4"
 
-// Client pulls messages from one Cloudflare queue
+// Client pulls and acks messages on one Cloudflare queue
 type Client struct {
 	http    *http.Client
 	baseURL string // the queue's .../messages endpoint
 	token   string
 }
+
+var _ consumer.Queue = (*Client)(nil)
 
 // New returns a Client for queueID in accountID. token is an API token
 // with permission to read and write Queues.
@@ -96,6 +98,36 @@ func decodeBody(contentType, body string) []byte {
 		return []byte(body)
 	}
 	return b
+}
+
+type leaseRef struct {
+	LeaseID string `json:"lease_id"`
+}
+
+type ackRequest struct {
+	Acks    []leaseRef `json:"acks"`
+	Retries []leaseRef `json:"retries"`
+}
+
+// Ack removes the acked messages from the queue and makes the retried
+// ones available again straight away. Both are given by lease ID.
+func (c *Client) Ack(ctx context.Context, acks, retries []string) error {
+	if len(acks) == 0 && len(retries) == 0 {
+		return nil
+	}
+	req := ackRequest{Acks: leaseRefs(acks), Retries: leaseRefs(retries)}
+	var resp struct{}
+	return c.post(ctx, "/ack", req, &resp)
+}
+
+// leaseRefs wraps lease IDs for an ack request. It never returns nil, so
+// an empty list encodes as [] rather than null.
+func leaseRefs(ids []string) []leaseRef {
+	refs := make([]leaseRef, 0, len(ids))
+	for _, id := range ids {
+		refs = append(refs, leaseRef{LeaseID: id})
+	}
+	return refs
 }
 
 // post sends req as JSON to the endpoint at path and decodes the response
