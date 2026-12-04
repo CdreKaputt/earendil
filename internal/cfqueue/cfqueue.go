@@ -157,7 +157,9 @@ func (c *Client) Push(ctx context.Context, body []byte) error {
 }
 
 // ErrUnauthorized means Cloudflare refused the API token: it is invalid,
-// expired, or lacks permission to read and write Queues.
+// expired, or lacks permission to read and write Queues. Cloudflare
+// answers 401 for all of these. Errors wrapping it also wrap
+// consumer.ErrFatal, since retrying with the same token cannot succeed.
 var ErrUnauthorized = errors.New("cloudflare refused the API token")
 
 // envelope is the wrapper around every Cloudflare API response.
@@ -203,7 +205,7 @@ func (c *Client) post(ctx context.Context, path string, req, resp any) error {
 
 	switch status := httpResp.StatusCode; {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return fmt.Errorf("calling %s: %w: %s", path, ErrUnauthorized, describe(httpResp.Status, env.Errors))
+		return fmt.Errorf("calling %s: %w: %w: %s", path, consumer.ErrFatal, ErrUnauthorized, describe(httpResp.Status, env.Errors))
 	case status < 200 || status > 299:
 		return fmt.Errorf("calling %s: %s", path, describe(httpResp.Status, env.Errors))
 	case jsonErr != nil:

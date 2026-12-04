@@ -182,10 +182,10 @@ func TestAckNothingSendsNoRequest(t *testing.T) {
 	}
 }
 
-// Cloudflare documents the error envelope, errors[] of {code, message},
-// but not which codes it sends for these cases, so the codes and messages
-// below are placeholders. The client only relies on the status and the
-// envelope.
+// The 401 bodies are real responses from the Queues API, for a made-up
+// token and for a valid token without Queues permission. Cloudflare does
+// not document the other cases, so their codes and messages are
+// placeholders. The client only relies on the status and the envelope.
 func TestPushSendsJSONBody(t *testing.T) {
 	var gotPath, gotBody string
 	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -232,16 +232,16 @@ func TestAPIErrors(t *testing.T) {
 		wantInErr        []string
 	}{
 		{
-			name:             "invalid token",
+			name:             "invalid token or missing permission",
 			status:           http.StatusUnauthorized,
-			body:             `{"success":false,"errors":[{"code":1001,"message":"bad token"}],"messages":[],"result":null}`,
+			body:             `{"result":null,"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"messages":[]}`,
 			wantUnauthorized: true,
-			wantInErr:        []string{"401", "[1001] bad token"},
+			wantInErr:        []string{"401", "[10000] Authentication error"},
 		},
 		{
-			name:             "missing permission",
+			name:             "forbidden",
 			status:           http.StatusForbidden,
-			body:             `{"success":false,"errors":[{"code":1002,"message":"missing permission"}],"messages":[],"result":null}`,
+			body:             `{"success":false,"errors":[{"code":1002,"message":"forbidden"}],"messages":[],"result":null}`,
 			wantUnauthorized: true,
 			wantInErr:        []string{"403"},
 		},
@@ -284,6 +284,10 @@ func TestAPIErrors(t *testing.T) {
 			if got := errors.Is(err, ErrUnauthorized); got != tt.wantUnauthorized {
 				t.Errorf("errors.Is(err, ErrUnauthorized) = %v, want %v (err = %v)", got, tt.wantUnauthorized, err)
 			}
+			// only a refused token is worth stopping the service for
+			if got := errors.Is(err, consumer.ErrFatal); got != tt.wantUnauthorized {
+				t.Errorf("errors.Is(err, consumer.ErrFatal) = %v, want %v (err = %v)", got, tt.wantUnauthorized, err)
+			}
 			for _, s := range tt.wantInErr {
 				if !strings.Contains(err.Error(), s) {
 					t.Errorf("error = %q, want it to contain %q", err, s)
@@ -299,7 +303,7 @@ func TestAPIErrors(t *testing.T) {
 func TestAckReportsErrors(t *testing.T) {
 	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		io.WriteString(w, `{"success":false,"errors":[{"code":1002,"message":"missing permission"}],"messages":[],"result":null}`)
+		io.WriteString(w, `{"success":false,"errors":[{"code":1002,"message":"forbidden"}],"messages":[],"result":null}`)
 	})
 
 	err := c.Ack(t.Context(), []string{"lease-1"}, nil)

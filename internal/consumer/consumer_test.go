@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -14,18 +15,23 @@ import (
 	"github.com/CdreKaputt/earendil/internal/ingest"
 )
 
-// fakeQueue returns its messages on the first Pull and records acks
+// fakeQueue returns its messages on the first Pull and records acks.
+// If pullErr is set, every Pull returns it instead.
 type fakeQueue struct {
 	pulls    atomic.Int32 // atomic avoids race condition during testing
 	messages []Message
 	acks     []string
 	retries  []string
+	pullErr  error
 }
 
 var _ Queue = (*fakeQueue)(nil)
 
 func (q *fakeQueue) Pull(ctx context.Context, batchSize int, visibility time.Duration) ([]Message, error) {
 	q.pulls.Add(1)
+	if q.pullErr != nil {
+		return nil, q.pullErr
+	}
 	msgs := q.messages
 	q.messages = nil
 	return msgs, nil
@@ -249,6 +255,55 @@ func TestRunBacksOffWhileQueueIsEmpty(t *testing.T) {
 			if got := q.pulls.Load(); got != check.pulls {
 				t.Errorf("after %v: pulls = %d, want %d", check.at, got, check.pulls)
 			}
+		}
+
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run() error = %v, want nil", err)
+		}
+	})
+}
+
+func TestRunStopsOnFatalQueueError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &fakeQueue{pullErr: fmt.Errorf("%w: token rejected", ErrFatal)}
+		c := newTestConsumer(t, q, &fakeAccepter{})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- c.Run(ctx) }()
+
+		// Run should return after the first pull, without waiting to retry
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrFatal) {
+				t.Errorf("Run() error = %v, want ErrFatal", err)
+			}
+		default:
+			t.Fatal("Run() still running after a fatal queue error")
+		}
+		if got := q.pulls.Load(); got != 1 {
+			t.Errorf("pulls = %d, want 1", got)
+		}
+	})
+}
+
+func TestRunKeepsGoingAfterTemporaryQueueError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &fakeQueue{pullErr: errors.New("503 Service Unavailable")}
+		c := newTestConsumer(t, q, &fakeAccepter{})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- c.Run(ctx) }()
+
+		// backs off 5s after the first failure, then pulls again
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if got := q.pulls.Load(); got != 2 {
+			t.Errorf("pulls = %d, want 2", got)
 		}
 
 		cancel()

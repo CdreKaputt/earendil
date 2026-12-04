@@ -5,6 +5,7 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -19,6 +20,11 @@ type Message struct {
 	Body     []byte
 	Attempts int
 }
+
+// ErrFatal marks a queue error that retrying cannot fix, such as a
+// rejected API token. Queue implementations wrap it, and Run stops and
+// returns the error instead of backing off and trying again.
+var ErrFatal = errors.New("fatal queue error")
 
 // Queue is the subset of a message queue the consumer needs.
 type Queue interface {
@@ -57,13 +63,17 @@ func New(q Queue, a Accepter, logger *slog.Logger) *Consumer {
 }
 
 // Run processes batches until ctx is cancled. It pulls again at once
-// after a full batch and backs off while the queue is empty. It returns
-// nil on a clean shutdown.
+// after a full batch and backs off while the queue is empty or failing.
+// It returns nil on a clean shutdown, or the error if the queue reports
+// one wrapping ErrFatal.
 func (c *Consumer) Run(ctx context.Context) error {
 	c.logger.Info("consumer started")
 	var wait time.Duration
 	for {
 		n, err := c.processBatch(ctx)
+		if errors.Is(err, ErrFatal) {
+			return err
+		}
 		if err != nil {
 			c.logger.Error("processing batch", "err", err)
 		}
