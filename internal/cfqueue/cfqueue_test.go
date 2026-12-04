@@ -71,10 +71,15 @@ func TestPullDecodesMessages(t *testing.T) {
 		"success": true,
 		"result": map[string]any{
 			"messages": []map[string]any{
+				// shaped like a real message pushed through the REST API
 				{
 					"id": "m1", "lease_id": "lease-1", "attempts": 1, "timestamp_ms": 1764800000000,
-					"body":     base64.StdEncoding.EncodeToString([]byte(jsonBody)),
-					"metadata": map[string]string{"CF-Content-Type": "json"},
+					"body": jsonBody,
+					"metadata": map[string]string{
+						"CF-sourceMessageSource": "api",
+						"CF-Content-Type":        "json",
+						"CF-msg-delay-secs":      "0",
+					},
 				},
 				{
 					"id": "m2", "lease_id": "lease-2", "attempts": 3, "timestamp_ms": 1764800000000,
@@ -331,7 +336,9 @@ func TestDecodeBody(t *testing.T) {
 		body        string
 		want        string
 	}{
-		{"json is base64", "json", base64.StdEncoding.EncodeToString([]byte(`{"a":1}`)), `{"a":1}`},
+		{"json is as is", "json", `{"a":1}`, `{"a":1}`},
+		{"json that is also valid base64 is as is", "json", `1234`, `1234`},
+		{"json as base64, as documented", "json", base64.StdEncoding.EncodeToString([]byte(`{"a":1}`)), `{"a":1}`},
 		{"bytes is base64", "bytes", base64.StdEncoding.EncodeToString([]byte("raw")), "raw"},
 		{"text is as is", "text", "hello", "hello"},
 		{"bad base64 is returned raw", "json", "not base64!", "not base64!"},

@@ -88,13 +88,20 @@ func (c *Client) Pull(ctx context.Context, batchSize int, visibility time.Durati
 	return msgs, nil
 }
 
-// decodeBody returns the bytes a producer sent. Cloudflare base64-encodes
-// json and bytes bodies, and sends text bodies as is. A body that will not
-// decode is returned raw, so the consumer fails to parse it and retries it
-// until the queue moves it to the dead letter queue.
+// decodeBody returns the bytes a producer sent. Text bodies arrive as is,
+// and bytes bodies base64-encoded. The docs say json bodies are base64 too,
+// but ones pushed through the REST API arrive as plain JSON, so a json body
+// is used as is when it is valid JSON and base64-decoded otherwise. A body
+// that will not decode is returned raw, so the consumer fails to parse it
+// and retries it until the queue moves it to the dead letter queue.
 func decodeBody(contentType, body string) []byte {
-	if contentType == "text" {
+	switch contentType {
+	case "text":
 		return []byte(body)
+	case "json":
+		if json.Valid([]byte(body)) {
+			return []byte(body)
+		}
 	}
 	b, err := base64.StdEncoding.DecodeString(body)
 	if err != nil {
