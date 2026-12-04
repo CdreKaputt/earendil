@@ -3,6 +3,7 @@ package cfqueue
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -173,6 +174,116 @@ func TestAckNothingSendsNoRequest(t *testing.T) {
 	}
 	if called {
 		t.Error("Ack() with no lease IDs called the API")
+	}
+}
+
+// Cloudflare documents the error envelope, errors[] of {code, message},
+// but not which codes it sends for these cases, so the codes and messages
+// below are placeholders. The client only relies on the status and the
+// envelope.
+func TestAPIErrors(t *testing.T) {
+	tests := []struct {
+		name             string
+		status           int
+		body             string
+		wantUnauthorized bool
+		wantInErr        []string
+	}{
+		{
+			name:             "invalid token",
+			status:           http.StatusUnauthorized,
+			body:             `{"success":false,"errors":[{"code":1001,"message":"bad token"}],"messages":[],"result":null}`,
+			wantUnauthorized: true,
+			wantInErr:        []string{"401", "[1001] bad token"},
+		},
+		{
+			name:             "missing permission",
+			status:           http.StatusForbidden,
+			body:             `{"success":false,"errors":[{"code":1002,"message":"missing permission"}],"messages":[],"result":null}`,
+			wantUnauthorized: true,
+			wantInErr:        []string{"403"},
+		},
+		{
+			name:      "rate limited",
+			status:    http.StatusTooManyRequests,
+			body:      `{"success":false,"errors":[{"code":1003,"message":"rate limited"}],"messages":[],"result":null}`,
+			wantInErr: []string{"429", "[1003]"},
+		},
+		{
+			name:      "server error with html body",
+			status:    http.StatusBadGateway,
+			body:      `<html><body>502 Bad Gateway</body></html>`,
+			wantInErr: []string{"502 Bad Gateway"},
+		},
+		{
+			name:      "success false with 200",
+			status:    http.StatusOK,
+			body:      `{"success":false,"errors":[{"code":1004,"message":"first problem"},{"code":1005,"message":"second problem"}],"messages":[],"result":null}`,
+			wantInErr: []string{"[1004] first problem; [1005] second problem"},
+		},
+		{
+			name:      "malformed json",
+			status:    http.StatusOK,
+			body:      `{"success":true,`,
+			wantInErr: []string{"decoding /pull response"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				io.WriteString(w, tt.body)
+			})
+
+			_, err := c.Pull(t.Context(), 10, 30*time.Second)
+			if err == nil {
+				t.Fatal("Pull() error = nil, want error")
+			}
+			if got := errors.Is(err, ErrUnauthorized); got != tt.wantUnauthorized {
+				t.Errorf("errors.Is(err, ErrUnauthorized) = %v, want %v (err = %v)", got, tt.wantUnauthorized, err)
+			}
+			for _, s := range tt.wantInErr {
+				if !strings.Contains(err.Error(), s) {
+					t.Errorf("error = %q, want it to contain %q", err, s)
+				}
+			}
+			if strings.Contains(err.Error(), testToken) {
+				t.Errorf("error = %q leaks the API token", err)
+			}
+		})
+	}
+}
+
+func TestAckReportsErrors(t *testing.T) {
+	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"success":false,"errors":[{"code":1002,"message":"missing permission"}],"messages":[],"result":null}`)
+	})
+
+	err := c.Ack(t.Context(), []string{"lease-1"}, nil)
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("Ack() error = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestPullTimesOut(t *testing.T) {
+	c := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		// read the body so the server notices when the client hangs up
+		io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	})
+	c.http.Timeout = 50 * time.Millisecond
+
+	start := time.Now()
+	_, err := c.Pull(t.Context(), 10, 30*time.Second)
+	if err == nil {
+		t.Fatal("Pull() error = nil, want timeout error")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Pull() took %v, want it to give up after about 50ms", elapsed)
 	}
 }
 

@@ -7,9 +7,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/CdreKaputt/earendil/internal/consumer"
@@ -130,8 +133,24 @@ func leaseRefs(ids []string) []leaseRef {
 	return refs
 }
 
+// ErrUnauthorized means Cloudflare refused the API token: it is invalid,
+// expired, or lacks permission to read and write Queues.
+var ErrUnauthorized = errors.New("cloudflare refused the API token")
+
+// envelope is the wrapper around every Cloudflare API response.
+type envelope struct {
+	Success bool       `json:"success"`
+	Errors  []apiError `json:"errors"`
+}
+
+type apiError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
 // post sends req as JSON to the endpoint at path and decodes the response
-// into resp.
+// into resp. It fails if the status is not 2xx or Cloudflare reports
+// success: false, which it can do even with a 200.
 func (c *Client) post(ctx context.Context, path string, req, resp any) error {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -150,11 +169,44 @@ func (c *Client) post(ctx context.Context, path string, req, resp any) error {
 	}
 	defer httpResp.Body.Close()
 
-	if httpResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("calling %s: %s", path, httpResp.Status)
+	respBody, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		return fmt.Errorf("reading %s response: %w", path, err)
 	}
-	if err := json.NewDecoder(httpResp.Body).Decode(resp); err != nil {
+
+	// the body may not be JSON at all, e.g. an HTML error page from a proxy
+	var env envelope
+	jsonErr := json.Unmarshal(respBody, &env)
+
+	switch status := httpResp.StatusCode; {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Errorf("calling %s: %w: %s", path, ErrUnauthorized, describe(httpResp.Status, env.Errors))
+	case status < 200 || status > 299:
+		return fmt.Errorf("calling %s: %s", path, describe(httpResp.Status, env.Errors))
+	case jsonErr != nil:
+		return fmt.Errorf("decoding %s response: %w", path, jsonErr)
+	case !env.Success:
+		return fmt.Errorf("calling %s: %s", path, describe(httpResp.Status, env.Errors))
+	}
+
+	if err := json.Unmarshal(respBody, resp); err != nil {
 		return fmt.Errorf("decoding %s response: %w", path, err)
 	}
 	return nil
+}
+
+// describe formats an HTTP status and Cloudflare's errors, if any, as
+// "403 Forbidden: [1002] missing permission".
+func describe(status string, errs []apiError) string {
+	var b strings.Builder
+	b.WriteString(status)
+	for i, e := range errs {
+		if i == 0 {
+			b.WriteString(":")
+		} else {
+			b.WriteString(";")
+		}
+		fmt.Fprintf(&b, " [%d] %s", e.Code, e.Message)
+	}
+	return b.String()
 }
